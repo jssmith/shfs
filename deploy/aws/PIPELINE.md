@@ -181,7 +181,7 @@ commit whose workflow skips the checks. The boundary is GitHub's environment
 gate. The release job runs in the environment `release`, which requires
 Johann's approval (and is limited to `v*` tags), and `ReleaseRole` trusts only
 tokens for that environment (`sub` = `repo:jssmith@782994/shfs@1470850220:environment:release`;
-GitHub names the repository by owner and repository ids as well as names).
+GitHub names the repository by ids as well as names; see *The OIDC subject*).
 A workflow that leaves the environment out gets no credentials; one that keeps
 it waits for the approval. The workflow's own checks (CI, "the tag is on
 `main`") guard against mistakes.
@@ -198,6 +198,41 @@ asked for (a manifest copied from another version's path is refused), and
 only an archive whose sha256 is in that manifest. A compromised bucket can
 withhold releases but not change one. A compromised VM can read releases
 (public code) and verify signatures, nothing more.
+
+### The OIDC subject
+
+GitHub's token names the repository in `sub` as
+`owner@owner-id/name@repo-id`, not just `owner/name`:
+`repo:jssmith@782994/shfs@1470850220:ref:refs/heads/main`. That is what GitHub
+sends for this repository (read from CloudTrail; see below), and the trust
+must match it exactly. A trust written as `repo:jssmith/shfs:…` matches
+nothing, and every deploy fails at `AssumeRoleWithWebIdentity`.
+
+The ids make the trust safer. Names can be reused: after a rename or a
+deletion, someone else could create a repository called `jssmith/shfs`. It gets
+a new repository id, so its tokens do not match.
+
+| Event | Names | Ids | Update the trust? |
+| --- | --- | --- | --- |
+| Repository renamed (as `agent-drive` → `shfs`) | change | stay | yes, the name part |
+| Owner account renamed | owner name changes | stay | yes, the name part |
+| Repository transferred to another owner | change | owner id changes | yes |
+| Repository deleted and recreated | same | new repository id | yes |
+
+To update it, set the stack parameter `RepositorySubject` to the new value.
+To find what GitHub sends, look up the failed call in CloudTrail (us-east-2):
+an `AssumeRoleWithWebIdentity` event with `errorCode` `AccessDenied` shows the
+token's `sub` in `userIdentity.userName`.
+
+```bash
+aws cloudtrail lookup-events --region us-east-2 \
+  --lookup-attributes AttributeKey=EventName,AttributeValue=AssumeRoleWithWebIdentity \
+  --max-results 5 --query 'Events[].CloudTrailEvent' --output text
+```
+
+GitHub also lets a repository choose the claims in `sub`
+(`PUT /repos/{owner}/{repo}/actions/oidc/customization/sub`). We keep the
+default; a change there changes `sub` and needs the same parameter update.
 
 ## Not covered yet
 
